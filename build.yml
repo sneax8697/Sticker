@@ -1,0 +1,261 @@
+name: Sticker App APK
+on: [push, workflow_dispatch]
+jobs:
+  apk:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/setup-java@v4
+        with: { distribution: temurin, java-version: '17' }
+      - uses: gradle/actions/setup-gradle@v4
+        with: { gradle-version: '8.7' }
+      - name: Crea il progetto
+        run: |
+          mkdir -p app/src/main/java/it/sticker/app app/src/main/assets
+          cat > settings.gradle <<'EOF'
+          pluginManagement { repositories { google(); mavenCentral(); gradlePluginPortal() } }
+          dependencyResolutionManagement { repositories { google(); mavenCentral() } }
+          include ':app'
+          EOF
+          cat > app/build.gradle <<'EOF'
+          plugins { id 'com.android.application' version '8.5.2' }
+          android {
+            namespace 'it.sticker.app'
+            compileSdk 34
+            defaultConfig { applicationId 'it.sticker.app'; minSdk 29; targetSdk 34; versionCode 1; versionName '1.0' }
+          }
+          EOF
+          cat > app/src/main/AndroidManifest.xml <<'EOF'
+          <manifest xmlns:android="http://schemas.android.com/apk/res/android">
+            <uses-permission android:name="android.permission.RECORD_AUDIO"/>
+            <queries><package android:name="com.whatsapp"/></queries>
+            <application android:label="Sticker App" android:theme="@android:style/Theme.Material.NoActionBar">
+              <activity android:name=".MainActivity" android:exported="true" android:configChanges="orientation|screenSize|keyboardHidden">
+                <intent-filter>
+                  <action android:name="android.intent.action.MAIN"/>
+                  <category android:name="android.intent.category.LAUNCHER"/>
+                </intent-filter>
+              </activity>
+            </application>
+          </manifest>
+          EOF
+          cat > app/src/main/java/it/sticker/app/MainActivity.java <<'EOF'
+          package it.sticker.app;
+
+          import android.app.Activity;
+          import android.content.*;
+          import android.media.MediaRecorder;
+          import android.net.Uri;
+          import android.os.*;
+          import android.provider.MediaStore;
+          import android.util.Base64;
+          import android.webkit.*;
+          import java.io.*;
+          import java.nio.file.Files;
+
+          public class MainActivity extends Activity {
+            ValueCallback<Uri[]> pending;
+            MediaRecorder rec;
+            File recFile;
+
+            @Override protected void onCreate(Bundle b) {
+              super.onCreate(b);
+              WebView web = new WebView(this);
+              web.getSettings().setJavaScriptEnabled(true);
+              web.addJavascriptInterface(new Bridge(), "App");
+              web.setWebChromeClient(new WebChromeClient() {
+                @Override public boolean onShowFileChooser(WebView v, ValueCallback<Uri[]> cb, FileChooserParams p) {
+                  if (pending != null) pending.onReceiveValue(null);
+                  pending = cb;
+                  try { startActivityForResult(p.createIntent(), 1); }
+                  catch (Exception e) { pending = null; return false; }
+                  return true;
+                }
+              });
+              web.loadUrl("file:///android_asset/index.html");
+              setContentView(web);
+            }
+
+            @Override protected void onActivityResult(int req, int res, Intent data) {
+              if (pending == null) return;
+              pending.onReceiveValue(WebChromeClient.FileChooserParams.parseResult(res, data));
+              pending = null;
+            }
+
+            class Bridge {
+              @JavascriptInterface public boolean save(String b64, String name, String mime) {
+                try {
+                  boolean img = mime.startsWith("image");
+                  ContentValues v = new ContentValues();
+                  v.put(MediaStore.MediaColumns.DISPLAY_NAME, name);
+                  v.put(MediaStore.MediaColumns.MIME_TYPE, mime);
+                  v.put(MediaStore.MediaColumns.RELATIVE_PATH, (img ? "Pictures" : "Music") + "/StickerApp");
+                  Uri base = img ? MediaStore.Images.Media.EXTERNAL_CONTENT_URI : MediaStore.Audio.Media.EXTERNAL_CONTENT_URI;
+                  Uri u = getContentResolver().insert(base, v);
+                  try (OutputStream o = getContentResolver().openOutputStream(u)) {
+                    o.write(Base64.decode(b64, Base64.DEFAULT));
+                  }
+                  return true;
+                } catch (Exception e) { return false; }
+              }
+
+              @JavascriptInterface public boolean rec() {
+                if (checkSelfPermission("android.permission.RECORD_AUDIO") != 0) {
+                  requestPermissions(new String[]{"android.permission.RECORD_AUDIO"}, 2);
+                  return false;
+                }
+                try {
+                  recFile = new File(getCacheDir(), "rec.m4a");
+                  rec = new MediaRecorder();
+                  rec.setAudioSource(MediaRecorder.AudioSource.MIC);
+                  rec.setOutputFormat(MediaRecorder.OutputFormat.MPEG_4);
+                  rec.setAudioEncoder(MediaRecorder.AudioEncoder.AAC);
+                  rec.setAudioSamplingRate(44100);
+                  rec.setAudioEncodingBitRate(128000);
+                  rec.setOutputFile(recFile.getPath());
+                  rec.prepare();
+                  rec.start();
+                  return true;
+                } catch (Exception e) { return false; }
+              }
+
+              @JavascriptInterface public String stop() {
+                try {
+                  rec.stop();
+                  rec.release();
+                  rec = null;
+                  return Base64.encodeToString(Files.readAllBytes(recFile.toPath()), Base64.NO_WRAP);
+                } catch (Exception e) { return ""; }
+              }
+
+              @JavascriptInterface public void whatsapp() {
+                Intent i = getPackageManager().getLaunchIntentForPackage("com.whatsapp");
+                if (i != null) startActivity(i);
+              }
+            }
+          }
+          EOF
+          cat > app/src/main/assets/index.html <<'EOF'
+          <!doctype html>
+          <html lang="it"><head><meta charset="utf-8">
+          <meta name="viewport" content="width=device-width,initial-scale=1">
+          <style>
+          *{box-sizing:border-box}
+          body{margin:0;padding:16px;background:#18213a;color:#fff;font:16px system-ui}
+          h1{margin:0 0 12px;font-size:26px}
+          h2{font-size:18px;margin:22px 0 4px}
+          canvas{width:100%;border-radius:12px;touch-action:none;background:repeating-conic-gradient(#ccd 0 25%,#fff 0 50%) 0 0/24px 24px}
+          button,.file,select,input[type=text]{display:block;width:100%;padding:13px;margin-top:8px;border:0;border-radius:10px;font:inherit;text-align:center}
+          button,.file{background:#ffd23f;color:#18213a;font-weight:700}
+          .alt{background:#33416b;color:#fff}
+          input[type=file]{display:none}
+          input[type=range]{width:100%}
+          label.r{display:block;margin-top:10px}
+          audio{width:100%;margin-top:8px}
+          .row{display:flex;gap:8px}.row>*{flex:1}
+          </style></head><body>
+          <h1>Sticker App</h1>
+          <canvas id="c" width="512" height="512"></canvas>
+          <label class="file">Scegli foto<input type="file" accept="image/*" id="img"></label>
+          <label class="r">Zoom foto<input type="range" id="zoom" min="30" max="300" value="100"></label>
+          <select id="shape"><option value="s">Quadrato</option><option value="r">Angoli tondi</option><option value="c">Cerchio</option></select>
+          <label class="r"><input type="checkbox" id="border"> Bordo bianco</label>
+
+          <h2>Scritte ed emoji</h2>
+          <input type="text" id="txt" placeholder="Scrivi qui 😂🔥">
+          <div class="row"><button id="add">Aggiungi</button><button id="del" class="alt">Elimina</button></div>
+          <label class="r">Grandezza<input type="range" id="size" min="24" max="180" value="64"></label>
+          <label class="r">Colore <input type="color" id="color" value="#ffffff"></label>
+
+          <h2>Audio</h2>
+          <button id="rec" class="alt">Registra voce</button>
+          <label class="file alt">Scegli un audio<input type="file" accept="audio/*" id="aud"></label>
+          <audio id="play" controls></audio>
+
+          <h2>Fatto?</h2>
+          <button id="save">Salva sticker e audio</button>
+          <button id="wa" class="alt">Apri WhatsApp</button>
+          <p>In WhatsApp: Sticker, Crea sticker, scegli l’immagine salvata, tocca il pulsante audio, File, e scegli l’audio in Musica/StickerApp.</p>
+
+          <script>
+          const $=id=>document.getElementById(id), c=$('c'), x=c.getContext('2d');
+          let photo=null, pos={x:256,y:256}, texts=[], sel=null, drag=null, audio=null, recording=false;
+
+          function draw(guide){
+            x.clearRect(0,0,512,512);
+            const s=$('shape').value;
+            const path=()=>{x.beginPath();
+              if(s==='c')x.arc(256,256,248,0,7);
+              else if(s==='r')x.roundRect(8,8,496,496,80);
+              else x.rect(8,8,496,496);};
+            x.save();path();x.clip();
+            if(photo){
+              const k=Math.max(512/photo.width,512/photo.height)*$('zoom').value/100;
+              x.drawImage(photo,pos.x-photo.width*k/2,pos.y-photo.height*k/2,photo.width*k,photo.height*k);
+            }
+            x.restore();
+            if($('border').checked){path();x.lineWidth=14;x.strokeStyle='#fff';x.stroke();}
+            x.textAlign='center';x.textBaseline='middle';x.lineJoin='round';
+            for(const t of texts){
+              x.font='900 '+t.size+'px system-ui';
+              x.lineWidth=t.size/6;x.strokeStyle='#000';x.fillStyle=t.color;
+              x.strokeText(t.v,t.x,t.y);x.fillText(t.v,t.x,t.y);
+              if(guide!==false&&t===sel){const w=x.measureText(t.v).width;x.lineWidth=2;x.strokeStyle='#ffd23f';x.strokeRect(t.x-w/2-8,t.y-t.size/2-8,w+16,t.size+16);}
+            }
+          }
+
+          const read=(file,cb)=>{const r=new FileReader();r.onload=()=>cb(r.result);r.readAsDataURL(file);};
+          $('img').onchange=e=>{const f=e.target.files[0];if(f)read(f,u=>{const i=new Image();i.onload=()=>{photo=i;pos={x:256,y:256};draw();};i.src=u;});};
+          $('aud').onchange=e=>{const f=e.target.files[0];if(f)read(f,u=>{
+            const type=f.type||'audio/mpeg';
+            audio={data:u.split(',')[1],type,ext:f.name.split('.').pop()};
+            $('play').src=u;});};
+
+          $('add').onclick=()=>{const v=$('txt').value.trim();if(!v)return;
+            sel={v,x:256,y:420,size:+$('size').value,color:$('color').value};texts.push(sel);$('txt').value='';draw();};
+          $('del').onclick=()=>{texts=texts.filter(t=>t!==sel);sel=null;draw();};
+          $('size').oninput=()=>{if(sel)sel.size=+$('size').value;draw();};
+          $('color').oninput=()=>{if(sel)sel.color=$('color').value;draw();};
+          for(const id of ['zoom','shape','border'])$(id).oninput=()=>draw();
+
+          const point=e=>{const r=c.getBoundingClientRect();return{x:(e.clientX-r.left)*512/r.width,y:(e.clientY-r.top)*512/r.height};};
+          c.onpointerdown=e=>{
+            const p=point(e);
+            sel=[...texts].reverse().find(t=>{x.font='900 '+t.size+'px system-ui';return Math.abs(p.x-t.x)<x.measureText(t.v).width/2+16&&Math.abs(p.y-t.y)<t.size/2+16;})||null;
+            const target=sel||pos;
+            drag={target,dx:target.x-p.x,dy:target.y-p.y};
+            c.setPointerCapture(e.pointerId);draw();
+          };
+          c.onpointermove=e=>{if(!drag)return;const p=point(e);drag.target.x=p.x+drag.dx;drag.target.y=p.y+drag.dy;draw();};
+          c.onpointerup=c.onpointercancel=()=>drag=null;
+
+          $('rec').onclick=()=>{
+            if(!recording){
+              if(!App.rec()){alert('Consenti il microfono e tocca di nuovo Registra');return;}
+              recording=true;$('rec').textContent='Ferma registrazione';
+            }else{
+              recording=false;$('rec').textContent='Registra voce';
+              const d=App.stop();if(!d){alert('Registrazione troppo breve, riprova');return;}
+              audio={data:d,type:'audio/mp4',ext:'m4a'};
+              $('play').src='data:audio/mp4;base64,'+d;
+            }
+          };
+
+          $('save').onclick=()=>{
+            const name='sticker_'+Date.now();
+            draw(false);
+            let ok=App.save(c.toDataURL('image/png').split(',')[1],name+'.png','image/png');
+            draw();
+            if(audio)ok=App.save(audio.data,name+'_audio.'+audio.ext,audio.type)&&ok;
+            alert(ok?'Salvato come '+name:'Salvataggio non riuscito');
+          };
+          $('wa').onclick=()=>App.whatsapp();
+          draw();
+          </script>
+          </body></html>
+          EOF
+      - name: Compila
+        run: gradle assembleDebug --no-daemon
+      - uses: actions/upload-artifact@v4
+        with:
+          name: StickerApp-apk
+          path: app/build/outputs/apk/debug/app-debug.apk
